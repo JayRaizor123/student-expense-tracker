@@ -1,29 +1,16 @@
-from datetime import datetime, timezone
+import os
+import re
 
+import click
 from flask import Flask, jsonify
-from flask_migrate import Migrate
-from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
+from werkzeug.security import generate_password_hash
 
-app = Flask(__name__)
-app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///dev.db"
-app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-
-db = SQLAlchemy(app)
-migrate = Migrate(app, db)
+from extensions import db, migrate
+from models import User
 
 
-class User(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    username = db.Column(db.String(80), unique=True, nullable=False)
-    password_hash = db.Column(db.String(255), nullable=False)
-    created_at = db.Column(
-        db.DateTime(timezone=True),
-        nullable=False,
-        default=lambda: datetime.now(timezone.utc),
-    )
-
-
-@app.get("/")
 def home():
     return """
     <!doctype html>
@@ -43,7 +30,6 @@ def home():
     """
 
 
-@app.get("/health")
 def health():
     return jsonify(
         application="Student Expense Tracker",
@@ -51,5 +37,88 @@ def health():
     )
 
 
+def create_app():
+    app = Flask(__name__)
+    app.config.from_mapping(
+        SQLALCHEMY_DATABASE_URI=os.environ.get(
+            "STUDENT_EXPENSE_TRACKER_DATABASE_URI",
+            "sqlite:///dev.db",
+        ),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        JWT_SECRET=os.environ.get("JWT_SECRET"),
+        JWT_LIFETIME_SECONDS=int(
+            os.environ.get("JWT_LIFETIME_SECONDS", "3600")
+        ),
+    )
+
+    db.init_app(app)
+    migrate.init_app(app, db)
+
+    app.add_url_rule("/", endpoint="home", view_func=home)
+    app.add_url_rule("/health", endpoint="health", view_func=health)
+
+    @app.cli.command("create-admin")
+    @click.argument("username")
+    def create_admin(username):
+        normalized_username = username.strip().lower()
+        if not re.fullmatch(r"[a-z0-9_]{3,30}", normalized_username):
+            raise click.BadParameter(
+                "must be 3-30 characters and contain only lowercase letters, "
+                "numbers, and underscores"
+            )
+
+        username_exists = db.session.scalar(
+            db.select(User.id).where(
+                func.lower(User.username) == normalized_username
+            )
+        )
+        if username_exists is not None:
+            raise click.ClickException(
+                "username is already in use; existing users are not promoted"
+            )
+
+        password = click.prompt(
+            "Password",
+            hide_input=True,
+            confirmation_prompt=True,
+        )
+        if not 12 <= len(password) <= 128:
+            raise click.ClickException(
+                "password must be between 12 and 128 characters"
+            )
+        if not password.strip():
+            raise click.ClickException(
+                "password must contain a non-whitespace character"
+            )
+
+        admin = User(
+            username=normalized_username,
+            password_hash=generate_password_hash(password),
+            role="admin",
+        )
+        db.session.add(admin)
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            username_exists = db.session.scalar(
+                db.select(User.id).where(
+                    func.lower(User.username) == normalized_username
+                )
+            )
+            if username_exists is not None:
+                raise click.ClickException(
+                    "username is already in use; existing users are not promoted"
+                ) from None
+            raise
+
+        click.echo(f"Admin user '{normalized_username}' created.")
+
+    from auth import auth_bp
+
+    app.register_blueprint(auth_bp)
+    return app
+
+
 if __name__ == "__main__":
-    app.run(debug=True)
+    create_app().run(debug=True)
