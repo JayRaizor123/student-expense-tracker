@@ -8,7 +8,7 @@ from werkzeug.security import check_password_hash
 
 from app import create_app
 from extensions import db
-from models import User
+from models import Expense, User
 
 TEST_JWT_SECRET = "test-only-secret-key-with-at-least-32-bytes"
 
@@ -491,3 +491,127 @@ def test_patch_me_rejects_username_conflicts(client):
         "code": "USERNAME_TAKEN",
         "message": "username is already in use",
     }
+
+
+def test_create_expense_uses_authenticated_user_instead_of_client_user_id(client):
+    password = "correct horse battery staple"
+    first_registration = client.post(
+        "/register",
+        json={"username": "student_a", "password": password},
+    )
+    second_registration = client.post(
+        "/register",
+        json={"username": "student_b", "password": password},
+    )
+    token = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+
+    response = client.post(
+        "/expenses",
+        json={
+            "user_id": second_registration.get_json()["id"],
+            "amount_cents": 1234,
+            "category": "Food",
+            "description": "Lunch",
+            "date": "2026-11-24",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    payload = response.get_json()
+    expense = db.session.get(Expense, payload["id"])
+    assert response.status_code == 201
+    assert payload == {
+        "id": expense.id,
+        "user_id": first_registration.get_json()["id"],
+        "amount_cents": 1234,
+        "category": "Food",
+        "description": "Lunch",
+        "date": "2026-11-24",
+    }
+    assert expense.user_id != second_registration.get_json()["id"]
+
+
+def test_list_expenses_returns_only_authenticated_users_expenses(client):
+    password = "correct horse battery staple"
+    first_registration = client.post(
+        "/register",
+        json={"username": "student_a", "password": password},
+    )
+    second_registration = client.post(
+        "/register",
+        json={"username": "student_b", "password": password},
+    )
+    first_token = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+    second_token = client.post(
+        "/login",
+        json={"username": "student_b", "password": password},
+    ).get_json()["access_token"]
+
+    first_expense = client.post(
+        "/expenses",
+        json={"amount_cents": 1234, "category": "Food"},
+        headers={"Authorization": f"Bearer {first_token}"},
+    ).get_json()
+    client.post(
+        "/expenses",
+        json={"amount_cents": 2500, "category": "Books"},
+        headers={"Authorization": f"Bearer {second_token}"},
+    )
+
+    response = client.get(
+        "/expenses",
+        headers={"Authorization": f"Bearer {first_token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json() == [
+        {
+            "id": first_expense["id"],
+            "user_id": first_registration.get_json()["id"],
+            "amount_cents": 1234,
+            "category": "Food",
+            "description": None,
+            "date": first_expense["date"],
+        }
+    ]
+    assert response.get_json()[0]["user_id"] != second_registration.get_json()["id"]
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (
+            {"amount_cents": 0, "category": "Food"},
+            "amount_cents must be a positive integer",
+        ),
+        (
+            {"amount_cents": 100, "category": "Food", "date": "not-a-date"},
+            "date must be a valid ISO date",
+        ),
+    ],
+)
+def test_create_expense_rejects_invalid_fields(client, payload, message):
+    password = "correct horse battery staple"
+    client.post(
+        "/register",
+        json={"username": "student_a", "password": password},
+    )
+    token = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+
+    response = client.post(
+        "/expenses",
+        json=payload,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json() == {"code": "BAD_REQUEST", "message": message}
