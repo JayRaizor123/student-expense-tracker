@@ -325,6 +325,24 @@ def list_expenses():
     return jsonify([_expense_payload(expense) for expense in expenses])
 
 
+@auth_bp.get("/expenses/<int:expense_id>")
+@token_required
+def get_expense(expense_id):
+    expense = db.session.scalar(
+        db.select(Expense).where(
+            Expense.id == expense_id,
+            Expense.user_id == g.current_user_id,
+        )
+    )
+    if expense is None:
+        return jsonify(
+            code="EXPENSE_NOT_FOUND",
+            message="expense not found",
+        ), 404
+
+    return jsonify(_expense_payload(expense))
+
+
 @auth_bp.post("/expenses")
 @token_required
 def create_expense():

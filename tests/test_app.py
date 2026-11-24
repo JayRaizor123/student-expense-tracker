@@ -583,6 +583,53 @@ def test_list_expenses_returns_only_authenticated_users_expenses(client):
     assert response.get_json()[0]["user_id"] != second_registration.get_json()["id"]
 
 
+def test_get_expense_is_owner_scoped_and_uses_json_not_found(client):
+    password = "correct horse battery staple"
+    client.post(
+        "/register",
+        json={"username": "student_a", "password": password},
+    )
+    client.post(
+        "/register",
+        json={"username": "student_b", "password": password},
+    )
+    token_a = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+    token_b = client.post(
+        "/login",
+        json={"username": "student_b", "password": password},
+    ).get_json()["access_token"]
+    expense = client.post(
+        "/expenses",
+        json={"amount_cents": 1234, "category": "Food"},
+        headers={"Authorization": f"Bearer {token_a}"},
+    ).get_json()
+
+    own_response = client.get(
+        f"/expenses/{expense['id']}",
+        headers={"Authorization": f"Bearer {token_a}"},
+    )
+    other_owner_response = client.get(
+        f"/expenses/{expense['id']}",
+        headers={"Authorization": f"Bearer {token_b}"},
+    )
+    missing_response = client.get(
+        "/expenses/999",
+        headers={"Authorization": f"Bearer {token_a}"},
+    )
+
+    assert own_response.status_code == 200
+    assert own_response.get_json() == expense
+    assert other_owner_response.status_code == missing_response.status_code == 404
+    assert other_owner_response.is_json
+    assert other_owner_response.get_json() == missing_response.get_json() == {
+        "code": "EXPENSE_NOT_FOUND",
+        "message": "expense not found",
+    }
+
+
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
