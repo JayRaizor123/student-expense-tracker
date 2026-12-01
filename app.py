@@ -115,8 +115,10 @@ def create_app():
         click.echo(f"Admin user '{normalized_username}' created.")
 
     from auth import auth_bp
+    from expenses import expenses_bp
 
     app.register_blueprint(auth_bp)
+    app.register_blueprint(expenses_bp)
     return app
 
 

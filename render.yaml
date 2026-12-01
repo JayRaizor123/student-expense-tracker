@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: student-expense-tracker
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      - key: STUDENT_EXPENSE_TRACKER_DATABASE_URI
+        sync: false

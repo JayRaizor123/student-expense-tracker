@@ -1,5 +1,5 @@
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 
 import jwt
@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from extensions import db
-from models import Expense, User
+from models import User
 
 auth_bp = Blueprint("auth", __name__)
 
@@ -62,17 +62,6 @@ def _profile_payload(user):
         "username": user.username,
         "role": user.role,
         "created_at": created_at,
-    }
-
-
-def _expense_payload(expense):
-    return {
-        "id": expense.id,
-        "user_id": expense.user_id,
-        "amount_cents": expense.amount_cents,
-        "category": expense.category,
-        "description": expense.description,
-        "date": expense.date.isoformat(),
     }
 
 
@@ -237,8 +226,6 @@ def get_me():
         ), 404
 
     return jsonify(_profile_payload(user))
-
-
 @auth_bp.patch("/me")
 @token_required
 def update_me():
@@ -305,119 +292,3 @@ def update_me():
         raise
 
     return jsonify(_profile_payload(user))
-
-
-@auth_bp.get("/expenses")
-@token_required
-def list_expenses():
-    user = db.session.get(User, g.current_user_id)
-    if user is None:
-        return jsonify(
-            code="USER_NOT_FOUND",
-            message="user profile not found",
-        ), 404
-
-    expenses = db.session.scalars(
-        db.select(Expense)
-        .where(Expense.user_id == g.current_user_id)
-        .order_by(Expense.id)
-    ).all()
-    return jsonify([_expense_payload(expense) for expense in expenses])
-
-
-@auth_bp.get("/expenses/<int:expense_id>")
-@token_required
-def get_expense(expense_id):
-    expense = db.session.scalar(
-        db.select(Expense).where(
-            Expense.id == expense_id,
-            Expense.user_id == g.current_user_id,
-        )
-    )
-    if expense is None:
-        return jsonify(
-            code="EXPENSE_NOT_FOUND",
-            message="expense not found",
-        ), 404
-
-    return jsonify(_expense_payload(expense))
-
-
-@auth_bp.post("/expenses")
-@token_required
-def create_expense():
-    user = db.session.get(User, g.current_user_id)
-    if user is None:
-        return jsonify(
-            code="USER_NOT_FOUND",
-            message="user profile not found",
-        ), 404
-
-    if not request.is_json:
-        return jsonify(code="BAD_REQUEST", message="request body must be JSON"), 400
-
-    data = request.get_json(silent=True)
-    if data is None:
-        return jsonify(code="BAD_REQUEST", message="request body must be valid JSON"), 400
-    if not isinstance(data, dict):
-        return jsonify(code="BAD_REQUEST", message="request body must be a JSON object"), 400
-
-    data.pop("user_id", None)
-    allowed_fields = {"amount_cents", "category", "description", "date"}
-    extra_fields = data.keys() - allowed_fields
-    if extra_fields:
-        field = sorted(extra_fields)[0]
-        return jsonify(code="BAD_REQUEST", message=f"unexpected field: {field}"), 400
-
-    required_fields = {"amount_cents", "category"}
-    missing_fields = required_fields - data.keys()
-    if missing_fields:
-        field = sorted(missing_fields)[0]
-        return jsonify(code="BAD_REQUEST", message=f"{field} is required"), 400
-
-    amount_cents = data["amount_cents"]
-    if type(amount_cents) is not int or amount_cents <= 0:
-        return jsonify(
-            code="BAD_REQUEST",
-            message="amount_cents must be a positive integer",
-        ), 400
-
-    if not isinstance(data["category"], str):
-        return jsonify(code="BAD_REQUEST", message="category must be a string"), 400
-    category = data["category"].strip()
-    if not category or len(category) > 50:
-        return jsonify(
-            code="BAD_REQUEST",
-            message="category must be 1-50 characters",
-        ), 400
-
-    description = data.get("description")
-    if description is not None and not isinstance(description, str):
-        return jsonify(
-            code="BAD_REQUEST",
-            message="description must be a string or null",
-        ), 400
-
-    expense_date = date.today()
-    if "date" in data:
-        if not isinstance(data["date"], str):
-            return jsonify(code="BAD_REQUEST", message="date must be an ISO date string"), 400
-        try:
-            expense_date = date.fromisoformat(data["date"])
-        except ValueError:
-            return jsonify(
-                code="BAD_REQUEST",
-                message="date must be a valid ISO date",
-            ), 400
-
-    expense = Expense(
-        user_id=g.current_user_id,
-        amount_cents=amount_cents,
-        category=category,
-        description=description,
-        date=expense_date,
-    )
-    db.session.add(expense)
-    db.session.commit()
-
-    return jsonify(_expense_payload(expense)), 201

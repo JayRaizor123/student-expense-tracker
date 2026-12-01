@@ -570,17 +570,136 @@ def test_list_expenses_returns_only_authenticated_users_expenses(client):
     )
 
     assert response.status_code == 200
-    assert response.get_json() == [
-        {
-            "id": first_expense["id"],
-            "user_id": first_registration.get_json()["id"],
-            "amount_cents": 1234,
-            "category": "Food",
-            "description": None,
-            "date": first_expense["date"],
-        }
+    assert response.get_json() == {
+        "items": [
+            {
+                "id": first_expense["id"],
+                "user_id": first_registration.get_json()["id"],
+                "amount_cents": 1234,
+                "category": "Food",
+                "description": None,
+                "date": first_expense["date"],
+            }
+        ],
+        "page": 1,
+        "per_page": 10,
+        "total": 1,
+        "pages": 1,
+    }
+    assert response.get_json()["items"][0]["user_id"] != second_registration.get_json()["id"]
+
+
+def test_list_expenses_paginates_scoped_results_and_handles_past_end(client):
+    password = "correct horse battery staple"
+    client.post("/register", json={"username": "student_a", "password": password})
+    client.post("/register", json={"username": "student_b", "password": password})
+    token_a = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+    token_b = client.post(
+        "/login",
+        json={"username": "student_b", "password": password},
+    ).get_json()["access_token"]
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    created_a = [
+        client.post(
+            "/expenses",
+            json={"amount_cents": amount, "category": "Food"},
+            headers=headers_a,
+        ).get_json()
+        for amount in (100, 200, 300)
     ]
-    assert response.get_json()[0]["user_id"] != second_registration.get_json()["id"]
+    client.post(
+        "/expenses",
+        json={"amount_cents": 400, "category": "Books"},
+        headers=headers_b,
+    )
+
+    second_page = client.get(
+        "/expenses?page=2&per_page=2",
+        headers=headers_a,
+    )
+    past_end = client.get(
+        "/expenses?page=3&per_page=2",
+        headers=headers_a,
+    )
+
+    assert second_page.status_code == 200
+    assert second_page.get_json() == {
+        "items": [created_a[2]],
+        "page": 2,
+        "per_page": 2,
+        "total": 3,
+        "pages": 2,
+    }
+    assert past_end.status_code == 200
+    assert past_end.get_json() == {
+        "items": [],
+        "page": 3,
+        "per_page": 2,
+        "total": 3,
+        "pages": 2,
+    }
+
+
+def test_list_expenses_returns_zero_pages_when_user_has_no_expenses(client):
+    password = "correct horse battery staple"
+    client.post("/register", json={"username": "student_a", "password": password})
+    token = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+
+    response = client.get(
+        "/expenses",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "items": [],
+        "page": 1,
+        "per_page": 10,
+        "total": 0,
+        "pages": 0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("query", "message"),
+    [
+        ("page=0", "page must be at least 1"),
+        ("page=-3", "page must be at least 1"),
+        ("page=foo", "page must be an integer"),
+        ("per_page=0", "per_page must be at least 1"),
+        ("per_page=-5", "per_page must be at least 1"),
+        ("per_page=999", "per_page must be no greater than 50"),
+        ("per_page=abc", "per_page must be an integer"),
+    ],
+)
+def test_list_expenses_rejects_invalid_pagination_parameters(
+    client, query, message
+):
+    password = "correct horse battery staple"
+    client.post("/register", json={"username": "student_a", "password": password})
+    token = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+
+    response = client.get(
+        f"/expenses?{query}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json() == {
+        "code": "BAD_REQUEST",
+        "message": message,
+    }
 
 
 def test_get_expense_is_owner_scoped_and_uses_json_not_found(client):
@@ -625,6 +744,95 @@ def test_get_expense_is_owner_scoped_and_uses_json_not_found(client):
     assert other_owner_response.status_code == missing_response.status_code == 404
     assert other_owner_response.is_json
     assert other_owner_response.get_json() == missing_response.get_json() == {
+        "code": "EXPENSE_NOT_FOUND",
+        "message": "expense not found",
+    }
+
+
+def test_patch_expense_updates_owned_expense_and_persists_changes(client):
+    password = "correct horse battery staple"
+    client.post(
+        "/register",
+        json={"username": "student_a", "password": password},
+    )
+    token = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    expense = client.post(
+        "/expenses",
+        json={"amount_cents": 1234, "category": "Food"},
+        headers=headers,
+    ).get_json()
+
+    response = client.patch(
+        f"/expenses/{expense['id']}",
+        json={"amount_cents": 1500, "description": "Updated lunch"},
+        headers=headers,
+    )
+    persisted = client.get(f"/expenses/{expense['id']}", headers=headers)
+
+    assert response.status_code == 200
+    assert response.get_json()["amount_cents"] == 1500
+    assert response.get_json()["description"] == "Updated lunch"
+    assert persisted.status_code == 200
+    assert persisted.get_json() == response.get_json()
+
+
+def test_patch_expense_rejects_empty_body(client):
+    password = "correct horse battery staple"
+    client.post(
+        "/register",
+        json={"username": "student_a", "password": password},
+    )
+    token = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+    expense = client.post(
+        "/expenses",
+        json={"amount_cents": 1234, "category": "Food"},
+        headers={"Authorization": f"Bearer {token}"},
+    ).get_json()
+
+    response = client.patch(
+        f"/expenses/{expense['id']}",
+        json={},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json() == {
+        "code": "BAD_REQUEST",
+        "message": "at least one expense field is required",
+    }
+
+
+def test_delete_expense_removes_owned_expense(client):
+    password = "correct horse battery staple"
+    client.post(
+        "/register",
+        json={"username": "student_a", "password": password},
+    )
+    token = client.post(
+        "/login",
+        json={"username": "student_a", "password": password},
+    ).get_json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    expense = client.post(
+        "/expenses",
+        json={"amount_cents": 1234, "category": "Food"},
+        headers=headers,
+    ).get_json()
+
+    response = client.delete(f"/expenses/{expense['id']}", headers=headers)
+    missing_response = client.get(f"/expenses/{expense['id']}", headers=headers)
+
+    assert response.status_code == 204
+    assert response.data == b""
+    assert missing_response.status_code == 404
+    assert missing_response.get_json() == {
         "code": "EXPENSE_NOT_FOUND",
         "message": "expense not found",
     }
